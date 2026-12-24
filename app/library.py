@@ -3,7 +3,6 @@ import gc
 import hashlib
 import subprocess
 import sys
-import io
 import json
 import logging
 import os
@@ -22,6 +21,7 @@ import numpy as np
 import db
 import meshes
 import parsers
+from images import open_image, open_zipped
 
 log = logging.getLogger("zhopdeck.library")
 
@@ -36,6 +36,9 @@ SCAD_TIMEOUT = int(os.environ.get("SCAD_TIMEOUT", "180"))
 STEP_DIR = os.path.join(db.DATA_DIR, "step")
 STEP_TIMEOUT = int(os.environ.get("STEP_TIMEOUT", "300"))
 STEP_EXTS = ("step", "stp")
+MAX_EXTRACT_MB = int(os.environ.get("MAX_EXTRACT_MB", "8192"))  # unpacked size of one zip
+MAX_EXTRACT_FILES = 20000
+KEEP_FREE_MB = 512  # unpacking never fills the disk below this
 
 
 def _step_available():
@@ -374,9 +377,7 @@ def _folder_image(path, any_image=True):
     if not imgs or (not any_image and not imgs[0].lower().startswith(stem)):
         return None
     try:
-        im = Image.open(os.path.join(d, imgs[0]))
-        im.load()
-        return im
+        return open_image(os.path.join(d, imgs[0]))
     except Exception:
         return None
 
@@ -627,9 +628,7 @@ def _analyze(fid, force_thumb=False):
                 else:
                     imgs = [i for i in items if ext_of(i["name"]) in IMAGE_EXTS]
                     if imgs:
-                        im = Image.open(io.BytesIO(z.read(imgs[0]["name"])))
-                        im.load()
-                        thumb_img, thumb_kind = im, 4
+                        thumb_img, thumb_kind = open_zipped(z, imgs[0]["name"]), 4
     except Exception as e:  # keep going - a broken file must never stop the library
         err = str(e)[:300]
         log.warning("analyze %s failed: %s", path, e)
@@ -872,8 +871,7 @@ def _ensure_bundle_thumb(bid):
     except Exception:
         withthumb = [r for r in rows if r["thumb"] and os.path.exists(thumb_path(r["id"]))]
         if withthumb:
-            img = Image.open(thumb_path(withthumb[0]["id"]))
-            img.load()
+            img = open_image(thumb_path(withthumb[0]["id"]))
     if img is None:
         return None
     _atomic_webp(img, path)
@@ -910,12 +908,26 @@ def clean_name(n):
     return n[:200] or "file"
 
 
+def check_zip_size(z, dest_parent):
+    """Refuse archives that would fill the disk (a small "zip bomb" can hold terabytes). The sizes in the zip's directory
+    can be relied on here: zipfile never writes more than the size given there."""
+    infos = z.infolist()
+    total = sum(i.file_size for i in infos)
+    if len(infos) > MAX_EXTRACT_FILES:
+        raise ValueError(f"the zip holds too many files ({len(infos)}, limit {MAX_EXTRACT_FILES})")
+    if total > MAX_EXTRACT_MB * 1024 * 1024:
+        raise ValueError(f"unpacked it would take {total / 1048576:.0f} MB (limit MAX_EXTRACT_MB={MAX_EXTRACT_MB})")
+    if total > shutil.disk_usage(dest_parent).free - KEEP_FREE_MB * 1024 * 1024:
+        raise ValueError(f"not enough free disk space to unpack {total / 1048576:.0f} MB")
+
+
 def extract_zip(zpath, dest_dir):
     """Extract supported files + images from a zip into dest_dir. Returns list of extracted paths."""
     out = []
-    os.makedirs(dest_dir, exist_ok=True)
-    real_dest = os.path.realpath(dest_dir)
     with zipfile.ZipFile(zpath) as z:
+        check_zip_size(z, os.path.dirname(dest_dir))
+        os.makedirs(dest_dir, exist_ok=True)
+        real_dest = os.path.realpath(dest_dir)
         for info in z.infolist():
             if info.is_dir():
                 continue

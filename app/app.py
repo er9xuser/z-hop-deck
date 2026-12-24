@@ -1,6 +1,8 @@
 """Z-Hop Deck - self-hosted 3D print library."""
+import base64
 import concurrent.futures
 import csv
+import hashlib
 import io
 import ipaddress
 import re
@@ -17,6 +19,7 @@ import time
 import zipfile
 from datetime import timedelta
 from functools import wraps
+from urllib.parse import urlsplit
 
 from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, session
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -29,12 +32,13 @@ import meshes
 import printers as prn
 import spoolman as sm
 import autolog
+from images import open_image
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("zhopdeck")
 
-VERSION = "1.26.13"  # bump on every release - shown in the UI
+VERSION = "1.26.14"  # bump on every release - shown in the UI
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "4096"))
 STATUSES = ["none", "want", "queued", "printing", "printed", "failed"]
@@ -188,6 +192,11 @@ def err(msg, code=400):
     return jsonify({"error": msg}), code
 
 
+def same_secret(a, b):
+    """Constant-time comparison. On bytes, because compare_digest refuses text with letters like č, š, ž."""
+    return secrets.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
+
+
 def num(v, default=None, cast=float):
     try:
         return cast(v)
@@ -217,8 +226,35 @@ def client_ip():
     return peer
 
 
+# DNS rebinding: a web site can point its own name at this server, and the browser then treats the app as part of that
+# site. The address in the Host header gives it away. IP addresses and names that don't exist in public DNS can't be
+# used for this, so they are always fine; other names must be listed (or come through the login proxy).
+LOCAL_SUFFIXES = (".lan", ".local", ".internal", ".home.arpa", ".localhost", ".test")
+ALLOWED_HOSTS = {h.strip().lower().rstrip(".") for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()}
+if PUBLIC_URL:
+    ALLOWED_HOSTS.add((urlsplit(PUBLIC_URL).hostname or "").lower())
+
+
+def known_host():
+    """Was the app opened under an address that is really ours? Uses the original Host header: X-Forwarded-Host could be
+    set by the page itself."""
+    if _in(_peer(), AUTH_PROXY_NETS):
+        return True
+    raw = request.environ.get("werkzeug.proxy_fix.orig", {}).get("HTTP_HOST") or request.environ.get("HTTP_HOST") or ""
+    try:
+        host = (urlsplit("//" + raw).hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return bool(host) and ("." not in host or host.endswith(LOCAL_SUFFIXES) or host in ALLOWED_HOSTS)
+
+
 def trusted_client():
-    return bool(TRUSTED_NETS) and _in(client_ip(), TRUSTED_NETS)
+    return bool(TRUSTED_NETS) and _in(client_ip(), TRUSTED_NETS) and known_host()
 
 
 def proxy_user():
@@ -241,7 +277,7 @@ OCTO_RE = re.compile(r"^(/p/\d+)?/api/(version|files/local|server)$")
 def octo_key_ok():
     k = request.headers.get("X-Api-Key") or request.args.get("apikey") or ""
     real = db.setting("octo_api_key", "")
-    return bool(real) and secrets.compare_digest(k, real)
+    return bool(real) and same_secret(k, real)
 
 
 def _same_origin():
@@ -250,7 +286,6 @@ def _same_origin():
     origin = request.headers.get("Origin")
     if not origin:
         return True  # non-browser clients (OrcaSlicer, curl) and same-origin requests of some browsers
-    from urllib.parse import urlsplit
     o = urlsplit(origin)
     host = request.host.split(":")[0]
     fwd = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip().split(":")[0]
@@ -264,18 +299,37 @@ def auth_gate():
         return err("cross-site request blocked", 403)
     if OCTO_RE.match(request.path) and octo_key_ok():
         return
+    p = request.path
+    if not APP_PASSWORD and not known_host() and "/api/" in p:
+        log.warning("blocked %s %s for unknown host name %r", request.method, p, request.environ.get("HTTP_HOST"))
+        return err("this host name is not allowed - add it to ALLOWED_HOSTS in .env (or set APP_PASSWORD)", 403)
     if not APP_PASSWORD or proxy_user() or trusted_client():
         return
-    p = request.path
     if (p.startswith("/api/") or (p.startswith("/p/") and "/api/" in p)) and p not in ("/api/login", "/api/me") \
             and not session.get("auth"):
         return err("login required", 401)
+
+
+# Other pages that may show the app in a frame (e.g. a Home Assistant dashboard), separated by spaces
+FRAME_ANCESTORS = " ".join(re.sub(r"[;,\s]+", " ", os.environ.get("FRAME_ANCESTORS", "")).split())
+
+
+def page_csp(html):
+    """Content-Security-Policy of the page: only our own script files run, plus the inline import map (by its hash).
+    A second line of defence, should text from a file ever end up in the page as HTML."""
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'"
+                      for s in re.findall(r'<script type="importmap">(.*?)</script>', html, re.S))
+    return ("default-src 'self'; script-src 'self' " + hashes + "; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'; "
+            "frame-ancestors 'self' " + FRAME_ANCESTORS).strip()
 
 
 @app.after_request
 def headers(resp):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
+    if not FRAME_ANCESTORS:
+        resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     return resp
 
 
@@ -391,7 +445,7 @@ def me():
 def login():
     if not APP_PASSWORD:
         return jsonify({"ok": True})
-    if secrets.compare_digest(str(body().get("password", "")), APP_PASSWORD):
+    if same_secret(str(body().get("password", "")), APP_PASSWORD):
         session.permanent = True
         session["auth"] = True
         return jsonify({"ok": True})
@@ -785,8 +839,7 @@ def upload_thumb(fid):
     if not up:
         return err("no image")
     try:
-        im = Image.open(up.stream)
-        im.load()
+        im = open_image(up.stream)
         lib.save_thumb(fid, im)
     except Exception as e:
         return err(f"bad image: {e}")
@@ -1279,7 +1332,6 @@ def folder_thumb():
         abort(404)
     if not os.path.isfile(p):
         abort(404)
-    import hashlib
     st = os.stat(p)
     key = hashlib.sha1(f"{p}:{st.st_mtime}:{st.st_size}".encode()).hexdigest()[:20]
     cache_dir = os.path.join(lib.THUMB_DIR, "att")
@@ -1287,8 +1339,7 @@ def folder_thumb():
     out = os.path.join(cache_dir, key + ".webp")
     if not os.path.exists(out):
         try:
-            im = Image.open(p)
-            im.load()
+            im = open_image(p)
             from PIL import ImageOps
             im = ImageOps.exif_transpose(im).convert("RGB")
             im.thumbnail((640, 640), Image.LANCZOS)
@@ -1556,7 +1607,6 @@ def printer_job_gcode(pid):
     except prn.PrinterError as e:  # details go to the log only (no exception text in the response)
         log.warning("live view: file info for %s on %s failed: %s", name, p["name"], e)
         return err("the printer did not tell which file it is printing (see the container log)", 502)
-    import hashlib
     key = hashlib.sha1(f"{pid}|{name}|{size}|{mod}".encode()).hexdigest()[:20]
     cdir = os.path.join(db.DATA_DIR, "jobcache")
     os.makedirs(cdir, exist_ok=True)
@@ -1684,7 +1734,6 @@ def printer_web_url(p):
         return u if u.startswith(("http://", "https://")) else "http://" + u
     if not p.get("conn_url"):
         return None
-    from urllib.parse import urlsplit
     u = urlsplit(prn._base(p))
     host, port = u.hostname or "", u.port
     if p.get("conn_type") == "moonraker" and port == 7125:  # Moonraker API port -> web UI on the default port
@@ -2255,8 +2304,7 @@ def background_upload():
     if not up:
         return err("no image")
     try:
-        img = Image.open(up.stream)
-        img.load()
+        img = open_image(up.stream)
     except Exception:
         return err("not an image")
     img = img.convert("RGB")
@@ -2291,7 +2339,8 @@ def index(_any=None):
         bg = background_path()
         html = fh.read().replace("__VERSION__", VERSION).replace(
             "__BGVER__", str(int(os.path.getmtime(bg))) if bg else "")
-    return Response(html, mimetype="text/html", headers={"Cache-Control": "no-cache"})
+    return Response(html, mimetype="text/html",
+                    headers={"Cache-Control": "no-cache", "Content-Security-Policy": page_csp(html)})
 
 
 @app.errorhandler(413)

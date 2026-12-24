@@ -2,6 +2,15 @@
 
 Z-Hop Deck (called Layerdeck up to 1.21). The version shown in the app's top-right corner comes from `VERSION` in `app/app.py`. Bump it with every release.
 
+## 1.26.14
+Security release:
+- Fix: feature names from G-code (`;TYPE:` comments) were put into the page as HTML when the layer slider was moved, so a prepared G-code file could run scripts in the browser
+- Pillow 13 (security fixes); pictures from uploads, zips and 3MF files are only opened as PNG, JPEG, WebP or GIF
+- Protection against DNS rebinding: `TRUSTED_NETWORKS` and running without a password only work when the app is opened under an IP address, a local name (`.lan`, `.local` …), the name in `PUBLIC_URL`, through `AUTH_PROXY_IPS`, or a name in the new `ALLOWED_HOSTS`
+- Fix: a password with letters like č, š, ž gave an error instead of logging in
+- Zips are checked before unpacking: at most `MAX_EXTRACT_MB` (default 8192) unpacked, and never more than fits on the disk
+- New headers `Content-Security-Policy` and `X-Frame-Options`. To show the app inside another page (e.g. Home Assistant), put that page's address into `FRAME_ANCESTORS`
+
 ## 1.26.13
 - Duplicates: per group **Keep oldest** / **Keep newest**, **Keep this** on every copy (keeps that one, deletes the others) and **Keep oldest / newest everywhere** for all groups at once. The confirmation lists exactly which files go
 - Removing duplicates no longer loses anything: tags, collections, print history, queue entries, rating, favourite, status (the "furthest" one, e.g. *Printed*) and notes/designer/source of the deleted copies are moved to the kept file; the deleted files go to the trash. Only byte-identical copies can be removed this way

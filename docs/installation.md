@@ -77,6 +77,8 @@ All settings are environment variables in `.env` next to `docker-compose.yml`. T
 | `TRUSTED_NETWORKS` | *(empty)* | IPs or subnets that never need the password, e.g. `192.168.1.20,192.168.1.0/24`. |
 | `AUTH_PROXY_IPS` | *(empty)* | IP(s) of a reverse proxy that does single sign-on. Requests from there with the user header are logged in. |
 | `AUTH_PROXY_HEADER` | `Remote-User` | Header with the user name from the proxy. |
+| `ALLOWED_HOSTS` | *(empty)* | Extra host names the app is opened under, e.g. `print.example.com`. IP addresses, names without a dot and `.lan`, `.local`, `.internal`, `.home.arpa` always work, and so does everything through `AUTH_PROXY_IPS` and the name in `PUBLIC_URL`. Under any other name `TRUSTED_NETWORKS` doesn't apply (the app asks for the password), and without a password the app refuses. Protects against DNS rebinding. |
+| `FRAME_ANCESTORS` | *(empty)* | Pages that may show the app in a frame, e.g. `http://homeassistant.local:8123`. |
 | `LOGOUT_URL` | *(empty)* | Where *Log out* sends you when signed in through the proxy, e.g. `https://auth.example.lan/logout`. |
 | `PUBLIC_URL` | *(auto)* | Address slicers download from for *Open in slicer*, e.g. `http://192.168.1.10:8080`. Only needed when auto-detection is wrong. |
 | `SPOOLMAN_URL` | *(empty)* | Spoolman as the server reaches it, e.g. `http://192.168.1.30:7912`. Can also be set in Settings. |
@@ -85,6 +87,7 @@ All settings are environment variables in `.env` next to `docker-compose.yml`. T
 | `PORT` | `8080` | Port on the host. |
 | `SCAN_INTERVAL` | `30` | Minutes between automatic rescans (0 = off). Also in Settings. |
 | `MAX_UPLOAD_MB` | `4096` | Largest upload. |
+| `MAX_EXTRACT_MB` | `8192` | Largest unpacked size of one zip. |
 | `MEM_LIMIT` | `2g` | Container memory limit. |
 | `THREADS` | `16` | Parallel requests. |
 | `LIBRARY_DIRS` | `/library` | Several libraries: comma-separated container paths, each mounted as its own volume. |

@@ -5,6 +5,12 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const h = html => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+// Inline handlers (onclick="…") are blocked by the Content-Security-Policy, so the few that are needed live here
+document.addEventListener('error', e => {
+  const m = e.target.dataset?.err;
+  if (m === 'hide') e.target.style.visibility = 'hidden'; else if (m === 'remove') e.target.remove();
+}, true);
+document.addEventListener('click', e => { if (e.target.closest?.('[data-act="upload"]')) document.getElementById('upload-btn')?.click(); });
 const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const store = {
   get: (k, d) => { try { const v = localStorage.getItem('ld.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -636,7 +642,7 @@ function bundleCardHtml(b, i) {
   if (b.grams) sub.push(`<span title="Total filament">${b.grams_estimated ? '~' : ''}${fmt.g(b.grams)}</span>`);
   sub.push(`<span>${b.exts.slice(0, 3).join(' · ')}</span>`);
   return `<div class="card bundle ${isSel(b) ? 'sel' : ''}" data-i="${i}" data-id="b${b.id}" draggable="true">
-    <div class="th"><img src="/api/bundles/${b.id}/thumb?v=${b.thumb_v}" loading="lazy" decoding="async" alt="" onerror="this.style.visibility='hidden'">
+    <div class="th"><img src="/api/bundles/${b.id}/thumb?v=${b.thumb_v}" loading="lazy" decoding="async" alt="" data-err="hide">
       <div class="tl"><span class="cb">${I.check}</span></div>
       <div class="tr">${b.favorite ? `<span class="fav">${I.star.replace('<svg', '<svg width="17" height="17"')}</span>` : ''}<span class="badge model">${b.models === 1 ? 'model' : b.models + ' parts'}${b.docs ? ' + docs' : ''}</span></div>
       ${b.status !== 'none' ? `<div class="stbar ${st.cls}" title="${st.label}"></div>` : ''}
@@ -678,7 +684,7 @@ function cardHtml(f, i) {
 function rowHtml(f, i) {
   const st = STATUS[f.status] || STATUS.none;
   if (f.type === 'bundle') return `<tr class="clickable ${isSel(f) ? 'sel' : ''}" data-i="${i}" data-id="b${f.id}" draggable="true">
-    <td style="width:52px"><img class="thumb-s" src="/api/bundles/${f.id}/thumb?v=${f.thumb_v}" loading="lazy" onerror="this.style.visibility='hidden'"></td>
+    <td style="width:52px"><img class="thumb-s" src="/api/bundles/${f.id}/thumb?v=${f.thumb_v}" loading="lazy" data-err="hide"></td>
     <td><div style="font-weight:600">${I.stack.replace('<svg', '<svg width="13" height="13" style="vertical-align:-2px;color:var(--accent)"')} ${esc(f.name)}</div><div class="muted small mono">${esc(f.folder)} · ${f.models === 1 ? '1 part' : f.models + ' parts'}</div>${collChips(f, 3)}</td>
     <td><span class="badge model">model</span></td>
     <td class="hide-m"><span class="stdot ${st.cls}"></span> <span class="small">${st.label}</span></td>
@@ -730,7 +736,7 @@ function appendItems(start) {
   if (!S.items.length && S.done && !$('#empty-msg') && !((S.folderAtt?.length || S.folderSubs?.length) && S.f.folder != null)) {
     c.insertAdjacentHTML('afterend', `<div class="empty" id="empty-msg">${I.lib}<h3>${S.f.q || S.f.tag.length || S.f.kind || S.f.status ? 'No matches' : 'Your library is empty'}</h3>
       <p>${S.f.q || S.f.tag.length ? 'Try a different search or clear filters.' : `Copy files into <span class="mono">${esc((S.settings._library_dirs || ['/library']).join(', '))}</span> on the server, or upload them here.`}</p>
-      <button class="btn primary" onclick="document.getElementById('upload-btn').click()">${I.upload} Upload files</button></div>`);
+      <button class="btn primary" data-act="upload">${I.upload} Upload files</button></div>`);
   }
 }
 let sentinelObs;
@@ -1293,7 +1299,7 @@ async function renderStage() {
       }
       const lc = h(`<div class="layer-ctl"><span id="lz">${fmt.mm(r.z)}</span><input type="range" min="0" max="${r.layers - 1}" value="${r.layers - 1}"><span>L</span></div>`);
       st.append(lc);
-      $('input', lc).oninput = e => { const z = v.setLayer(+e.target.value); $('#lz', lc).textContent = `${(+e.target.value) + 1}`; $('#stage-info', st).innerHTML = `Layer ${(+e.target.value) + 1} / ${r.layers} · Z ${(+z).toFixed(2)} mm<br>${r.features.length ? r.features.slice(0, 6).join(' · ') : ''}`; };
+      $('input', lc).oninput = e => { const z = v.setLayer(+e.target.value); $('#lz', lc).textContent = `${(+e.target.value) + 1}`; $('#stage-info', st).innerHTML = `Layer ${(+e.target.value) + 1} / ${r.layers} · Z ${(+z).toFixed(2)} mm<br>${r.features.length ? r.features.slice(0, 6).map(esc).join(' · ') : ''}`; };
     }
     setMsg('');
   } catch (e) { setMsg(`<div>Preview failed<br><span class="small">${esc(e.message)}</span></div>`); return; }
@@ -1701,7 +1707,7 @@ async function renderBundleStage() {
   $$('[data-mode]', st).forEach(x => x.onclick = () => { d.mode = x.dataset.mode; d.viewer?.dispose(); d.viewer = null; renderBundleStage(); });
   const setMsg = html => $('#stage-msg', st).innerHTML = html;
   if (d.mode === 'image') {
-    st.insertAdjacentHTML('afterbegin', `<div class="static"><img src="/api/bundles/${b.id}/thumb?v=${b.thumb_v}" onerror="this.remove()"></div>`);
+    st.insertAdjacentHTML('afterbegin', `<div class="static"><img src="/api/bundles/${b.id}/thumb?v=${b.thumb_v}" data-err="remove"></div>`);
     return;
   }
   setMsg('<div class="spinner"></div>');
@@ -2188,10 +2194,10 @@ PAGES.printers = async () => {
   $('#view').innerHTML = `<div class="page wide"><p class="lead">Printers are used for the "fits on" check, the build plate in the 3D viewer and energy costs. Connect them over the network to send G-code and see live status.</p>
     ${S.printers.length ? `<div class="spools">${S.printers.map(p => `<div class="spool" data-p="${p.id}" style="flex-direction:column;gap:10px">
       <div class="row"><div style="flex:1;min-width:0"><div class="nm">${esc(p.name)}</div><div class="meta">${esc(p.model || '')} · ${p.bed_x}×${p.bed_y}×${p.bed_z} mm · ${p.watts} W</div></div>
-        ${p.web_link ? `<a class="btn ghost sm" href="${esc(p.web_link)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Open</a>` : ''}${I.right.replace('<svg', '<svg width="16" height="16" style="color:var(--muted)"')}</div>
+        ${p.web_link ? `<a class="btn ghost sm" href="${esc(p.web_link)}" target="_blank" rel="noopener" data-stop>Open</a>` : ''}${I.right.replace('<svg', '<svg width="16" height="16" style="color:var(--muted)"')}</div>
       <div class="pstat" data-ps="${p.id}">${p.conn_type ? '<span class="muted small">Connecting…</span>' : `<span class="muted small">Not connected – click to add the printer's network address.</span>`}</div></div>`).join('')}</div>`
       : `<div class="empty">${I.printer}<h3>No printers yet</h3><p>Add your printers to filter models by what fits on each bed and to send G-code to them.</p></div>`}</div>`;
-  $('#view').onclick = e => { const r = e.target.closest('[data-p]'); if (r) editPrinter(S.printers.find(p => p.id == r.dataset.p)); };
+  $('#view').onclick = e => { if (e.target.closest('[data-stop]')) return; const r = e.target.closest('[data-p]'); if (r) editPrinter(S.printers.find(p => p.id == r.dataset.p)); };
   const poll = async () => {
     if (S.route !== 'printers') return;
     await Promise.all(S.printers.filter(p => p.conn_type).map(async p => {

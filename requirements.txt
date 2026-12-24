@@ -1,5 +1,5 @@
 flask>=3.0,<4
 gunicorn>=22,<24
 numpy>=2.0,<3
-pillow>=10.4,<13
+pillow>=13,<14
 zstandard>=0.22

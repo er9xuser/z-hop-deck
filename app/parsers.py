@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageFilter
 
+from images import open_image, open_zipped
+
 GCODE_EXTS = {"gcode", "gco", "g", "bgcode"}
 HEAD_BYTES = 512 * 1024
 TAIL_BYTES = 768 * 1024
@@ -58,9 +60,7 @@ def _decode_thumb(fmt, b64):
     if fmt == "qoi":
         return decode_qoi(raw)
     try:
-        im = Image.open(io.BytesIO(raw))
-        im.load()
-        return im
+        return open_image(io.BytesIO(raw))
     except Exception:
         return None
 
@@ -135,7 +135,7 @@ def parse_bgcode(path):
                     im = decode_qoi(data) if fmt == 2 else None
                     if fmt in (0, 1):
                         try:
-                            im = Image.open(io.BytesIO(data)); im.load()
+                            im = open_image(io.BytesIO(data))
                         except Exception:
                             im = None
                     if im is not None:
@@ -164,9 +164,7 @@ def zip_member_image(path, names):
             low = {n.lower(): n for n in z.namelist()}
             for want in names:
                 if want in low:
-                    im = Image.open(io.BytesIO(z.read(low[want])))
-                    im.load()
-                    return im
+                    return open_zipped(z, low[want])
     except Exception:
         return None
     return None
@@ -191,8 +189,7 @@ def embedded_picture(path, max_scan=24 * 1024 * 1024):
             if j < 0:
                 break
             try:
-                im = Image.open(io.BytesIO(data[i:j + extra]))
-                im.load()
+                im = open_image(io.BytesIO(data[i:j + extra]))
                 if im.width >= 48 and im.height >= 48 and (best is None or im.width * im.height > best.width * best.height):
                     best = im
             except Exception:
@@ -216,9 +213,7 @@ def f3d_preview(path, _depth=0, _data=None):
         pics.sort(key=lambda i: ("[active]" not in i.filename.lower(), -i.file_size))
         for i in pics:
             try:
-                im = Image.open(io.BytesIO(z.read(i)))
-                im.load()
-                return im
+                return open_zipped(z, i)
             except Exception:
                 continue
         if _depth == 0:
@@ -593,9 +588,7 @@ def parse_3mf(path):
                                   -z.getinfo(n).file_size))
         for n in cands:
             try:
-                im = Image.open(io.BytesIO(z.read(n)))
-                im.load()
-                thumb = im
+                thumb = open_zipped(z, n)
                 break
             except Exception:
                 continue
