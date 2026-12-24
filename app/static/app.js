@@ -2257,6 +2257,11 @@ function editPrinter(p) {
   };
   const sync = () => { const t = $('#p-ct', m).value; $('#p-conn', m).style.display = t ? 'flex' : 'none'; $('#p-hint', m).textContent = HINTS[t] || ''; $('#p-key-lbl', m).textContent = t === 'moonraker' ? 'API key (optional)' : 'API key'; };
   $('#p-ct', m).onchange = sync; sync();
+  // the saved key is only kept for the address it was saved for (the server checks this too)
+  const origin = u => { u = u.trim(); try { return new URL(/^https?:\/\//.test(u) ? u : 'http://' + u).origin; } catch { return null; } };
+  if (p.conn_key_set) $('#p-url', m).oninput = e => {
+    $('#p-key', m).placeholder = origin(e.target.value) === origin(p.conn_url) ? '•••••••• (saved – leave empty to keep)' : 'New address – enter the API key again';
+  };
   $('#p-test', m).onclick = async () => {
     const res = $('#p-res', m); res.innerHTML = '<span class="muted">Testing…</span>';
     try {

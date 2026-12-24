@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 
 import db
+from errors import known_reason
 
 log = logging.getLogger("zhopdeck.spoolman")
 TIMEOUT = 8
@@ -79,7 +80,7 @@ def sync():
         try:
             spools = _req("GET", "/api/v1/spool?allow_archived=true")
         except SpoolmanError as e:
-            _last.update(at=time.strftime("%Y-%m-%d %H:%M:%S"), error=str(e))
+            _last.update(at=time.strftime("%Y-%m-%d %H:%M:%S"), error=known_reason(e, "Spoolman error (see the container log)"))
             raise
         seen = set()
         for sp in spools:

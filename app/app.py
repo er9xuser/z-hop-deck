@@ -32,13 +32,14 @@ import meshes
 import printers as prn
 import spoolman as sm
 import autolog
+from errors import known_reason, no_permission, reason
 from images import open_image
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("zhopdeck")
 
-VERSION = "1.26.14"  # bump on every release - shown in the UI
+VERSION = "1.26.16"  # bump on every release - shown in the UI
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "4096"))
 STATUSES = ["none", "want", "queued", "printing", "printed", "failed"]
@@ -179,13 +180,6 @@ app.secret_key = _secret_key()
 # --------------------------------------------------------------------------- helpers
 def body():
     return request.get_json(silent=True) or {}
-
-
-def public_error(e):
-    """Message of an expected error that is safe to show in the browser (no paths, no internals)."""
-    if isinstance(e, OSError):
-        return e.strerror or "file system error"
-    return str(e)[:300]
 
 
 def err(msg, code=400):
@@ -757,7 +751,7 @@ def update_file(fid):
         try:
             lib.move_file(f, b.get("folder"), b.get("name"))
         except (ValueError, OSError) as e:
-            return err(f"move failed: {e}")
+            return err("move failed: " + reason(e))
     return file_detail(fid)
 
 
@@ -814,7 +808,7 @@ def batch():
                 return err("unknown action")
             done += 1
         except (ValueError, OSError, lib.ScadError) as e:
-            failed.append({"id": fid, "error": public_error(e)})
+            failed.append({"id": fid, "error": reason(e)})
         except Exception:
             log.exception("batch %s on file %s failed", action, fid)
             failed.append({"id": fid, "error": "internal error - see the server log"})
@@ -842,7 +836,7 @@ def upload_thumb(fid):
         im = open_image(up.stream)
         lib.save_thumb(fid, im)
     except Exception as e:
-        return err(f"bad image: {e}")
+        return err("bad image: " + reason(e, "not a PNG, JPEG, WebP or GIF picture"))
     db.ex("UPDATE files SET thumb=3 WHERE id=?", (fid,))
     return jsonify({"ok": True})
 
@@ -878,7 +872,7 @@ def file_mesh(fid):
             else:
                 body_ = meshes.mesh_to_bytes(lib.load_preview_mesh(f))
     except Exception as e:
-        return err(f"cannot load mesh: {e}", 422)
+        return err("cannot load mesh: " + reason(e, "the file is damaged or not supported"), 422)
     return Response(body_, mimetype="application/octet-stream",
                     headers={"Cache-Control": "private, max-age=86400"})  # URL carries a content version
 
@@ -891,7 +885,7 @@ def scad_rendered(fid):
     try:
         p = lib.scad_stl(f) if f["ext"] == "scad" else lib.step_stl(f)
     except lib.ScadError as e:
-        return err(str(e), 422)
+        return err(reason(e, "the model could not be shown or converted - see the container log"), 422)
     return send_file(p, as_attachment=True, download_name=f["name"].rsplit(".", 1)[0] + ".stl",
                      mimetype="application/octet-stream")
 
@@ -934,7 +928,7 @@ def extract(fid):
         if len(paths) > 1:
             lib.create_bundle(f["root"], os.path.relpath(dest, f["root"]))
     except Exception as e:
-        return err(f"extract failed: {e}")
+        return err("extract failed: " + reason(e))
     ids = []
     tag_names = [t["name"] for t in tags_for([fid]).get(fid, [])]
     for p in paths:
@@ -1013,7 +1007,7 @@ def file_link(fid):
         try:
             lib.scad_stl(f) if rendered == 1 else lib.step_stl(f)
         except lib.ScadError as e:
-            return err(str(e), 422)
+            return err(reason(e, "the model could not be shown or converted - see the container log"), 422)
     token = _signer().dumps([fid, rendered])
     base = PUBLIC_URL or request.host_url.rstrip("/")
     name = f["name"].rsplit(".", 1)[0] + ".stl" if rendered else f["name"]
@@ -1049,7 +1043,7 @@ def upload():
     try:
         base = lib.safe_join(root, request.form.get("folder", ""))
     except ValueError as e:
-        return err(str(e))
+        return err(reason(e))
     extract_zips = request.form.get("extract_zips") == "1"
     bundle_folders = request.form.get("bundle_folders", "1") == "1"
     tag_names = [t for t in (request.form.get("tags") or "").split(",") if t.strip()]
@@ -1093,7 +1087,7 @@ def upload():
                     if bundle_folders and paths:
                         lib.create_bundle(root, os.path.relpath(zdest, root))
                 except Exception as ex:
-                    skipped.append(f"{raw} ({ex})")
+                    skipped.append(f"{raw} ({reason(ex)})")
                     paths = [target]
             elif e in lib.KINDS:
                 paths = [target]
@@ -1111,11 +1105,10 @@ def upload():
                         db.ex("INSERT OR IGNORE INTO collection_files(collection_id, file_id) VALUES (?,?)", (coll, fid))
         except PermissionError as e:
             log.error("upload %s: %s", raw, e)
-            errors.append(f"{raw}: no write permission for {e.filename or 'the library folder'} - the container runs as "
-                          f"uid {os.getuid()}, check PUID/PGID and the folder owner on the host")
+            errors.append(f"{raw}: {no_permission()}")
         except OSError as e:
             log.error("upload %s: %s", raw, e)
-            errors.append(f"{raw}: {e.strerror or e}")
+            errors.append(f"{raw}: {known_reason(e, 'file system error')}")
         except Exception:
             log.exception("upload %s failed", raw)
             errors.append(f"{raw}: internal error - see the server log")
@@ -1226,7 +1219,7 @@ def bundle_mesh(bid):
         with lib.guarded(f"viewb:{bid}"):
             body_ = meshes.mesh_to_bytes(lib.bundle_mesh(rows, max_total=1_500_000))
     except Exception as e:
-        return err(str(e), 422)
+        return err(reason(e, "the model could not be shown or converted - see the container log"), 422)
     return Response(body_, mimetype="application/octet-stream",
                     headers={"Cache-Control": "private, max-age=600"})
 
@@ -1376,7 +1369,7 @@ def make_folder():
         p = lib.safe_join(root, "/".join(parts))
         os.makedirs(p, exist_ok=True)
     except (ValueError, OSError) as e:
-        return err(str(e))
+        return err(reason(e))
     return jsonify({"ok": True, "path": os.path.relpath(p, root)})
 
 
@@ -1485,6 +1478,10 @@ def crud(table, fields):
 
     def update(rid):
         b = body()
+        if table == "printers" and "conn_url" in b and "conn_key" not in b:
+            old = db.q1("SELECT conn_url, conn_key FROM printers WHERE id=?", (rid,))
+            if old and old["conn_key"] and not prn.same_address(old["conn_url"], b["conn_url"]):
+                b["conn_key"] = ""  # the saved key belongs to the old address
         cols = [k for k in fields if k in b]
         if cols:
             db.ex(f"UPDATE {table} SET {', '.join(k + '=?' for k in cols)} WHERE id=?", [b[k] for k in cols] + [rid])
@@ -1514,15 +1511,6 @@ _status_cache = {}  # printer id -> (time, status) - shared by all open pages, s
 _status_lock = threading.Lock()
 
 
-_PRINTER_REASONS = (
-    ("access denied", "access denied – check the API key"),
-    ("timeout", "the printer did not answer (timeout)"),
-    ("cannot reach", "cannot reach the printer"),
-    ("web page", "got a web page instead of printer data – use the printer's IP address as address"),
-    ("no address", "no address configured"),
-    ("no connection", "no connection configured"),
-    ("HTTP", "the printer answered with an error"),
-)
 _last_reason = {}
 
 
@@ -1532,10 +1520,7 @@ def printer_reason(p, e):
     if _last_reason.get(p["id"]) != m:
         _last_reason[p["id"]] = m
         log.info("printer %s: %s", p["name"], m)
-    for key, text in _PRINTER_REASONS:
-        if key in m:
-            return text
-    return "printer error (see the container log)"
+    return known_reason(e, "printer error (see the container log)")
 
 
 def cached_status(p, max_age=4.0):
@@ -1694,9 +1679,10 @@ def octo_upload(pid=None):
         up.save(tmp)
         os.replace(tmp, target)  # re-slicing the same model replaces the old G-code
     except PermissionError as e:
-        return err(f"no write permission for {e.filename} (uid {os.getuid()}) - check PUID/PGID", 500)
+        log.error("slicer upload %s: %s", name, e)
+        return err(no_permission(), 500)
     except (OSError, ValueError) as e:
-        return err(str(e), 500)
+        return err(reason(e), 500)
     fid, _ = lib.register(target)
     if fid:
         lib.request_analyze([fid])
@@ -1719,7 +1705,7 @@ def octo_upload(pid=None):
             if start and fid:
                 db.ex("UPDATE files SET status='printing' WHERE id=?", (fid,))
         except prn.PrinterError as e:
-            warn = f"saved in Z-Hop Deck, but sending to {p['name']} failed: {e}"
+            warn = f"saved in Z-Hop Deck, but sending to {p['name']} failed: {reason(e)}"
     log.info("slicer upload %s -> %s/%s, printer=%s start=%s", name, root, folder, sent, start)
     if warn:
         return jsonify({"error": warn}), 502
@@ -1734,7 +1720,10 @@ def printer_web_url(p):
         return u if u.startswith(("http://", "https://")) else "http://" + u
     if not p.get("conn_url"):
         return None
-    u = urlsplit(prn._base(p))
+    try:
+        u = urlsplit(prn._base(p))
+    except prn.PrinterError:  # mistyped address
+        return None
     host, port = u.hostname or "", u.port
     if p.get("conn_type") == "moonraker" and port == 7125:  # Moonraker API port -> web UI on the default port
         port = None
@@ -1788,7 +1777,7 @@ def spoolman_test():
     try:
         return jsonify(sm.test(body().get("url") or None))
     except sm.SpoolmanError as e:
-        return err(str(e), 502)
+        return err(reason(e, "no usable answer - see the container log"), 502)
 
 
 @app.post("/api/spoolman/sync")
@@ -1796,20 +1785,29 @@ def spoolman_sync():
     try:
         return jsonify(sm.sync())
     except sm.SpoolmanError as e:
-        return err(str(e), 502)
+        return err(reason(e, "no usable answer - see the container log"), 502)
 
 
 @app.post("/api/printers/test")
 def printer_test():
-    """Test unsaved connection settings from the edit dialog (falls back to the stored key)."""
+    """Test unsaved connection settings from the edit dialog. Without a key the stored one is used, but only for the
+    address it was saved for."""
     b = body()
     p = {"conn_type": b.get("conn_type"), "conn_url": b.get("conn_url"), "conn_key": b.get("conn_key")}
+    withheld = False
     if not p["conn_key"] and b.get("id"):
-        p["conn_key"] = (db.q1("SELECT conn_key FROM printers WHERE id=?", (b["id"],)) or {}).get("conn_key")
+        old = db.q1("SELECT conn_url, conn_key FROM printers WHERE id=?", (num(b["id"], 0, int),))
+        if old and old["conn_key"]:
+            if prn.same_address(old["conn_url"], p["conn_url"]):
+                p["conn_key"] = old["conn_key"]
+            else:
+                withheld = True
     try:
         return jsonify(dict(prn.status(p), ok=True))
     except prn.PrinterError as e:
-        return err(str(e), 502)
+        if withheld and "access denied" in str(e):
+            return err("the address has changed - enter the API key again", 502)
+        return err(reason(e, "no usable answer - see the container log"), 502)
 
 
 @app.post("/api/files/<int:fid>/send")
@@ -1825,7 +1823,7 @@ def send_to_printer(fid):
     try:
         r = prn.upload(p, f["path"], f["name"], start=start)
     except prn.PrinterError as e:
-        return err(str(e), 502)
+        return err(reason(e, "no usable answer - see the container log"), 502)
     if start:
         db.ex("UPDATE files SET status='printing' WHERE id=?", (fid,))
     return jsonify(r)
@@ -1952,7 +1950,7 @@ def log_print():
                 sm.sync()
                 out["spoolman"] = "deducted"
             except sm.SpoolmanError as e:
-                out["warning"] = f"Print logged, but Spoolman was not updated: {e}"
+                out["warning"] = f"Print logged, but Spoolman was not updated: {reason(e)}"
         else:
             out["spoolman"] = "not deducted (Moonraker tracks usage)"
     return jsonify(out)
@@ -2232,7 +2230,8 @@ def restore():
         src.close()
         db.init()  # apply schema upgrades if the backup is older
     except sqlite3.DatabaseError as e:
-        return err(f"invalid database: {e}")
+        log.warning("restore: %s", e)
+        return err("this file is not a valid database")
     finally:
         os.unlink(tmp.name)
     lib.request_scan()

@@ -1,4 +1,5 @@
 """Talk to network printers: Moonraker (Klipper), OctoPrint, PrusaLink. Standard library only."""
+import http.client
 import json
 import os
 import ssl
@@ -30,7 +31,39 @@ def _base(p):
         raise PrinterError("no address configured")
     if not url.startswith(("http://", "https://")):
         url = "http://" + url
+    try:
+        u = urllib.parse.urlsplit(url)
+        valid = bool(u.hostname) and u.port != 0
+    except ValueError:
+        valid = False
+    if not valid:
+        raise PrinterError("the printer address is not valid")
     return url
+
+
+def same_address(a, b):
+    """Do two printer addresses point to the same scheme, host and port? (A saved API key is only used for that one.)"""
+    def origin(url):
+        try:
+            u = urllib.parse.urlsplit(_base({"conn_url": str(url or "")}))
+            return u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80)
+        except (ValueError, PrinterError):
+            return None
+    return origin(a) is not None and origin(a) == origin(b)
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but never hand the printer's API key to another address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and not same_address(req.full_url, newurl):
+            new.remove_header("X-api-key")  # urllib stores header names like this
+        return new
+
+
+def _open(req, timeout):
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=_ctx()), _Redirects).open(req, timeout=timeout)
 
 
 def _headers(p, extra=None):
@@ -44,7 +77,7 @@ def _headers(p, extra=None):
 def _req(p, method, path, data=None, headers=None, timeout=TIMEOUT):
     req = urllib.request.Request(_base(p) + path, data=data, method=method, headers=_headers(p, headers))
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_ctx()) as r:
+        with _open(req, timeout) as r:
             body = r.read()
             if not body:
                 return {}
@@ -67,6 +100,8 @@ def _req(p, method, path, data=None, headers=None, timeout=TIMEOUT):
         raise PrinterError(f"cannot reach printer: {e.reason}")
     except TimeoutError:
         raise PrinterError("printer did not answer (timeout)")
+    except (http.client.HTTPException, ValueError, OSError) as e:  # e.g. a mistyped port or a dropped connection
+        raise PrinterError(f"cannot reach printer: {e}")
 
 
 def _multipart_stream(path, filename, fields):
@@ -176,7 +211,7 @@ def download_job_file(p, filename, dest, max_bytes=300 * 1024 * 1024):
     req = urllib.request.Request(_base(p) + path, headers=_headers(p, {"Accept": "*/*"}))
     tmp = dest + ".part"
     try:
-        with urllib.request.urlopen(req, timeout=30, context=_ctx()) as r, open(tmp, "wb") as out:
+        with _open(req, 30) as r, open(tmp, "wb") as out:
             got = 0
             while True:
                 chunk = r.read(1 << 20)

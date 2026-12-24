@@ -2,6 +2,13 @@
 
 Z-Hop Deck (called Layerdeck up to 1.21). The version shown in the app's top-right corner comes from `VERSION` in `app/app.py`. Bump it with every release.
 
+## 1.26.16
+- A printer's saved API key is only sent to the address it was saved for. *Test connection* no longer uses it for another address, changing the address in the printer's settings asks for the key again, and a redirect to another address doesn't get it
+- Fix: a mistyped printer address (e.g. an invalid port) gave an internal error; it is now reported as *not valid*
+
+## 1.26.15
+- Error messages in the browser are fixed sentences and never contain the text of an exception (paths, addresses, library internals). The details are in the container log: `docker compose logs`
+
 ## 1.26.14
 Security release:
 - Fix: feature names from G-code (`;TYPE:` comments) were put into the page as HTML when the layer slider was moved, so a prepared G-code file could run scripts in the browser
